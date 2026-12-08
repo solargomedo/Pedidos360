@@ -1,233 +1,158 @@
-
 package cl.duoc.rabbitmqadmin.service;
 
+import cl.duoc.rabbitmqadmin.dto.RabbitmqMonitor;
+import com.fasterxml.jackson.annotation.JsonProperty;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
+import java.util.Arrays;
 import java.util.Map;
-
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.client.JdkClientHttpRequestFactory;
 import org.springframework.stereotype.Service;
 import org.springframework.web.client.RestClient;
+import org.springframework.web.server.ResponseStatusException;
 import org.springframework.web.util.UriUtils;
 
 @Service
 public class RabbitmqAdminService {
 
-        private final RestClient restClient;
-        private final String vhostCodificado;
+    private final RestClient restClient;
+    private final String vhostCodificado;
 
-        public RabbitmqAdminService(
-                        @Value("${rabbitmq.management.url}") String url,
-                        @Value("${rabbitmq.management.username}") String username,
-                        @Value("${rabbitmq.management.password}") String password,
-                        @Value("${rabbitmq.management.vhost}") String vhost) {
+    public RabbitmqAdminService(
+            @Value("${rabbitmq.management.url}") String url,
+            @Value("${rabbitmq.management.username}") String username,
+            @Value("${rabbitmq.management.password}") String password,
+            @Value("${rabbitmq.management.vhost}") String vhost) {
+        if (vhost == null || vhost.isBlank()) {
+            throw new IllegalArgumentException("El vhost RabbitMQ es obligatorio");
+        }
+        this.vhostCodificado = segmento(vhost);
 
-                if (vhost == null || vhost.isBlank()) {
-                        throw new IllegalArgumentException("El vhost RabbitMQ es obligatorio");
-                }
-                this.vhostCodificado = UriUtils.encodePathSegment(vhost, StandardCharsets.UTF_8);
+        HttpClient httpClient = HttpClient.newBuilder()
+                .connectTimeout(Duration.ofSeconds(2))
+                .version(HttpClient.Version.HTTP_1_1)
+                .build();
+        var requestFactory = new JdkClientHttpRequestFactory(httpClient);
+        requestFactory.setReadTimeout(Duration.ofSeconds(3));
 
-                // Forzamos HTTP/1.1 para comunicarnos con RabbitMQ.
-                HttpClient httpClient = HttpClient.newBuilder()
-                                .connectTimeout(java.time.Duration.ofSeconds(2))
-                                .version(HttpClient.Version.HTTP_1_1)
-                                .build();
+        this.restClient = RestClient.builder()
+                .baseUrl(url)
+                .requestFactory(requestFactory)
+                .defaultHeaders(headers -> headers.setBasicAuth(username, password, StandardCharsets.UTF_8))
+                .build();
+    }
 
-                JdkClientHttpRequestFactory requestFactory = new JdkClientHttpRequestFactory(httpClient);
-                requestFactory.setReadTimeout(java.time.Duration.ofSeconds(3));
+    public RabbitmqMonitor monitor() {
+        return new RabbitmqMonitorReader(restClient, vhostCodificado).read();
+    }
 
-                this.restClient = RestClient.builder()
-                                .baseUrl(url)
-                                .requestFactory(
-                                                requestFactory)
-                                .defaultHeaders(headers -> headers.setBasicAuth(
-                                                username,
-                                                password,
-                                                StandardCharsets.UTF_8))
-                                .build();
+    public void crearCola(String nombre) {
+        validarRecursoDePrueba(nombre);
+        restClient.put().uri(URI.create(rutaCola(nombre)))
+                .contentType(MediaType.APPLICATION_JSON)
+                .body(Map.of("durable", true, "auto_delete", false, "arguments", Map.of()))
+                .retrieve().toBodilessEntity();
+    }
+
+    public void crearExchange(String nombre, String tipo) {
+        validarRecursoDePrueba(nombre);
+        if (!"direct".equals(tipo) && !"topic".equals(tipo) && !"fanout".equals(tipo)) {
+            throw new IllegalArgumentException("El tipo debe ser direct, topic o fanout");
+        }
+        restClient.put().uri(URI.create(rutaExchange(nombre)))
+                .contentType(MediaType.APPLICATION_JSON)
+                .body(Map.of("type", tipo, "durable", true, "auto_delete", false,
+                        "internal", false, "arguments", Map.of()))
+                .retrieve().toBodilessEntity();
+    }
+
+    public void eliminarExchange(String nombre) {
+        validarRecursoDePrueba(nombre);
+        restClient.delete().uri(URI.create(rutaExchange(nombre) + "?if-unused=true"))
+                .retrieve().toBodilessEntity();
+    }
+
+    public void crearBinding(String exchange, String cola, String routingKey) {
+        validarBinding(exchange, cola, routingKey);
+        restClient.post().uri(URI.create(rutaBindings(exchange, cola)))
+                .contentType(MediaType.APPLICATION_JSON)
+                .body(Map.of("routing_key", routingKey, "arguments", Map.of()))
+                .retrieve().toBodilessEntity();
+    }
+
+    public void eliminarBinding(String exchange, String cola, String routingKey) {
+        validarBinding(exchange, cola, routingKey);
+        String ruta = rutaBindings(exchange, cola);
+        BindingManagement[] bindings = restClient.get().uri(URI.create(ruta))
+                .retrieve().body(BindingManagement[].class);
+        if (bindings == null) {
+            throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE);
+        }
+        BindingManagement binding = Arrays.stream(bindings)
+                .filter(candidato -> candidato != null && routingKey.equals(candidato.routingKey())
+                        && candidato.arguments() != null && candidato.arguments().isEmpty())
+                .findFirst()
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND));
+        if (binding.propertiesKey() == null || binding.propertiesKey().isBlank()) {
+            throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE);
         }
 
-        public cl.duoc.rabbitmqadmin.dto.RabbitmqMonitor monitor() {
-                return new RabbitmqMonitorReader(restClient, vhostCodificado).read();
+        // Management interpreta el identificador después de decodificar el segmento HTTP.
+        restClient.delete().uri(URI.create(ruta + "/" + segmento(binding.propertiesKey())))
+                .retrieve().toBodilessEntity();
+    }
+
+    public void eliminarCola(String nombre) {
+        validarRecursoDePrueba(nombre);
+        restClient.delete().uri(URI.create(rutaCola(nombre) + "?if-empty=true&if-unused=true"))
+                .retrieve().toBodilessEntity();
+    }
+
+    private String rutaCola(String nombre) {
+        return "/api/queues/" + vhostCodificado + "/" + segmento(nombre);
+    }
+
+    private String rutaExchange(String nombre) {
+        return "/api/exchanges/" + vhostCodificado + "/" + segmento(nombre);
+    }
+
+    private String rutaBindings(String exchange, String cola) {
+        return "/api/bindings/" + vhostCodificado + "/e/" + segmento(exchange) + "/q/" + segmento(cola);
+    }
+
+    private static String segmento(String valor) {
+        if (".".equals(valor) || "..".equals(valor)) {
+            return valor.replace(".", "%2E");
         }
+        return UriUtils.encodePathSegment(valor, StandardCharsets.UTF_8);
+    }
 
-        // Crear una cola en RabbitMQ
-        public void crearCola(String nombre) {
-
-                validarNombre(nombre);
-
-                restClient.put()
-                                .uri(uriCola(nombre))
-                                .contentType(MediaType.APPLICATION_JSON)
-                                .body(Map.of(
-                                                "durable", true,
-                                                "auto_delete", false,
-                                                "arguments", Map.of()))
-                                .retrieve()
-                                .toBodilessEntity();
+    private void validarBinding(String exchange, String cola, String routingKey) {
+        validarRecursoDePrueba(exchange);
+        validarRecursoDePrueba(cola);
+        // RabbitMQ admite la clave vacía. El campo debe estar presente.
+        if (routingKey == null || routingKey.getBytes(StandardCharsets.UTF_8).length > 255) {
+            throw new IllegalArgumentException("La routing key es obligatoria y admite hasta 255 bytes");
         }
+    }
 
-        public void crearExchange(String nombre, String tipo) {
-
-                validarNombre(nombre);
-
-                if (!tipo.equals("direct") &&
-                                !tipo.equals("topic") &&
-                                !tipo.equals("fanout")) {
-
-                        throw new IllegalArgumentException(
-                                        "El tipo debe ser direct, topic o fanout");
-                }
-
-                String nombreCodificado = UriUtils.encodePathSegment(
-                                nombre, StandardCharsets.UTF_8);
-
-                restClient.put()
-                                .uri(URI.create(
-                                                "/api/exchanges/" + vhostCodificado + "/" + nombreCodificado))
-                                .contentType(MediaType.APPLICATION_JSON)
-                                .body(Map.of(
-                                                "type", tipo,
-                                                "durable", true,
-                                                "auto_delete", false,
-                                                "internal", false,
-                                                "arguments", Map.of()))
-                                .retrieve()
-                                .toBodilessEntity();
+    private void validarRecursoDePrueba(String nombre) {
+        if (nombre == null || nombre.isBlank() || nombre.getBytes(StandardCharsets.UTF_8).length > 255) {
+            throw new IllegalArgumentException("El nombre es obligatorio y admite hasta 255 bytes");
         }
-
-        public void eliminarExchange(String nombre) {
-                validarNombre(nombre);
-
-                if (!nombre.startsWith("prueba.")) {
-                        throw new IllegalArgumentException(
-                                        "Por seguridad, solo se pueden eliminar exchanges de prueba");
-                }
-
-                String nombreCodificado = UriUtils.encodePathSegment(
-                                nombre, StandardCharsets.UTF_8);
-
-                restClient.delete()
-                                .uri(URI.create(
-                                                "/api/exchanges/" + vhostCodificado + "/" + nombreCodificado
-                                                                + "?if-unused=true"))
-                                .retrieve()
-                                .toBodilessEntity();
+        if (!nombre.startsWith("prueba.")) {
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN);
         }
+    }
 
-        public void crearBinding(
-                        String exchange,
-                        String cola,
-                        String routingKey) {
-
-                validarNombre(exchange);
-                validarNombre(cola);
-
-                if (routingKey == null) {
-                        throw new IllegalArgumentException(
-                                        "La routing key es obligatoria");
-                }
-
-                String exchangeCodificado = UriUtils.encodePathSegment(
-                                exchange, StandardCharsets.UTF_8);
-
-                String colaCodificada = UriUtils.encodePathSegment(
-                                cola, StandardCharsets.UTF_8);
-
-                String ruta = "/api/bindings/" + vhostCodificado + "/e/"
-                                + exchangeCodificado
-                                + "/q/"
-                                + colaCodificada;
-
-                restClient.post()
-                                .uri(URI.create(ruta))
-                                .contentType(MediaType.APPLICATION_JSON)
-                                .body(Map.of(
-                                                "routing_key", routingKey,
-                                                "arguments", Map.of()))
-                                .retrieve()
-                                .toBodilessEntity();
-        }
-
-        public void eliminarBinding(
-                        String exchange,
-                        String cola,
-                        String routingKey) {
-
-                validarNombre(exchange);
-                validarNombre(cola);
-
-                if (!exchange.startsWith("prueba.")
-                                || !cola.startsWith("prueba.")) {
-                        throw new IllegalArgumentException(
-                                        "Solo se pueden eliminar bindings de prueba");
-                }
-
-                if (routingKey == null) {
-                        throw new IllegalArgumentException(
-                                        "La routing key es obligatoria");
-                }
-
-                String exchangeCodificado = UriUtils.encodePathSegment(
-                                exchange, StandardCharsets.UTF_8);
-
-                String colaCodificada = UriUtils.encodePathSegment(
-                                cola, StandardCharsets.UTF_8);
-
-                String routingKeyCodificada = UriUtils.encodePathSegment(
-                                routingKey, StandardCharsets.UTF_8);
-
-                restClient.delete()
-                                .uri(URI.create(
-                                                "/api/bindings/" + vhostCodificado + "/e/"
-                                                                + exchangeCodificado
-                                                                + "/q/"
-                                                                + colaCodificada
-                                                                + "/"
-                                                                + routingKeyCodificada))
-                                .retrieve()
-                                .toBodilessEntity();
-        }
-
-        // Eliminar una cola de prueba
-        public void eliminarCola(String nombre) {
-
-                validarNombre(nombre);
-
-                // Protegemos las colas principales de Pedidos360.
-                if (!nombre.startsWith("prueba.")) {
-                        throw new IllegalArgumentException(
-                                        "Por seguridad, solo se pueden eliminar colas de prueba");
-                }
-
-                // Solo elimina colas vacias y sin consumidores.
-                restClient.delete()
-                                .uri(URI.create(
-                                                uriCola(nombre).toString()
-                                                                + "?if-empty=true&if-unused=true"))
-                                .retrieve()
-                                .toBodilessEntity();
-        }
-
-        // Construir la ruta de la cola sin duplicar la codificacion.
-        private URI uriCola(String nombre) {
-
-                String nombreCodificado = UriUtils.encodePathSegment(
-                                nombre, StandardCharsets.UTF_8);
-
-                return URI.create(
-                                "/api/queues/" + vhostCodificado + "/" + nombreCodificado);
-        }
-
-        // Validar que el nombre de la cola sea correcto.
-        private void validarNombre(String nombre) {
-
-                if (nombre == null || nombre.isBlank()) {
-                        throw new IllegalArgumentException(
-                                        "El nombre de la cola es obligatorio");
-                }
-        }
+    private record BindingManagement(
+            @JsonProperty("routing_key") String routingKey,
+            Map<String, Object> arguments,
+            @JsonProperty("properties_key") String propertiesKey) {
+    }
 }
