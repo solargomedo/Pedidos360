@@ -217,6 +217,11 @@ No se declaran en este código políticas TTL o max-length, un mecanismo de repl
 
 ## 7. AWS, contenedores y PostgreSQL
 
+La distribución de la EFT usa tres EC2. Backend aloja PostgreSQL, BFF, Catalog,
+Orders y ambos administradores. MQ1 aloja Kafka, ZooKeeper, Kafka UI y RabbitMQ
+nodo 1. MQ2 aloja RabbitMQ nodo 2. Los archivos por host, las variables privadas
+y la secuencia de arranque están en la [guía de despliegue distribuido](infra/aws/README.md#despliegue-distribuido-para-la-eft).
+
 El entorno EP3 reportado usa una EC2 Ubuntu t3.large con Docker Compose, tres ZooKeeper, tres brokers, Kafka UI por SSH, dos nodos RabbitMQ y bases PostgreSQL independientes para Catalog y Orders. API Gateway tiene las dos rutas nuevas bajo el autorizador JWT existente. La ruta de seguimiento pasa el ID dinámico al BFF. CORS admite GitHub Pages y localhost:4200.
 
 El Compose AWS de referencia es de integración aislada. Incluye un RabbitMQ individual, configura Orders con listeners AMQP deshabilitados y publica el BFF en loopback. El clúster de dos nodos y la configuración de Gateway se operan fuera de ese archivo. Los antecedentes de restauración local siguen en la [guía de integración](infra/aws/README.md). Para el procedimiento AWS y los datos por verificar, consultar [EP3-EC2](infra/aws/EP3-EC2.md).

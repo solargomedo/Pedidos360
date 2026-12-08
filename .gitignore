@@ -5,11 +5,20 @@
 # Entornos y credenciales locales
 .env
 .env.*
+*.env
 !.env.example
+.aws/
+.docker/config.json
+.erlang.cookie*
+*.cookie
+*.cookie.*
 *.pem
 *.key
 *.p12
 *.pfx
+*.jks
+*.keystore
+.netrc
 .pgpass
 *.jwt
 *.token
@@ -17,10 +26,12 @@ jwt.txt
 token.txt
 tokens.txt
 secrets/
+rabbitmq-definitions*.json
 
 # Respaldos, exportaciones y archivos temporales
 backups/
 exports/
+respaldo-pedidos360-migracion/
 *.dump
 *.pgdump
 *.backup
@@ -33,9 +44,13 @@ exports/
 *.sql.zst
 *.tar
 *.tar.gz
+*.tar.bz2
+*.tar.xz
+*.tar.zst
 *.tgz
 *inspect*.json
 *env-backup*
+*backup*.json
 /pedidos360-orders-kafka-ep5-backup.json
 
 # Dependencias y salida generada

@@ -1,0 +1,33 @@
+name: pedidos360-aws
+
+services:
+  rabbitmq:
+    image: rabbitmq:4.1.8-management
+    hostname: rabbit1
+    restart: "no"
+    stop_grace_period: 60s
+    environment:
+      RABBITMQ_NODENAME: rabbit@rabbit1
+      RABBITMQ_SERVER_ADDITIONAL_ERL_ARGS: "-rabbit vm_memory_high_watermark {absolute,419430400}"
+    mem_limit: 768m
+    cpus: 0.50
+    extra_hosts:
+      - "rabbit2:172.31.85.115"
+    ports:
+      - "172.31.4.38:4369:4369"
+      - "172.31.4.38:25672:25672"
+      - "172.31.4.38:5672:5672"
+      - "172.31.4.38:15672:15672"
+    volumes:
+      - rabbitmq_integration_data:/var/lib/rabbitmq
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "check_running"]
+      interval: 15s
+      timeout: 10s
+      retries: 10
+      start_period: 60s
+
+volumes:
+  rabbitmq_integration_data:
+    external: true
+    name: pedidos360-aws_rabbitmq_integration_data

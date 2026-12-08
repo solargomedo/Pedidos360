@@ -1,5 +1,128 @@
 # Integracion local Pedidos360 y preparacion para EC2
 
+## Despliegue distribuido para la EFT
+
+Los archivos recuperados describen la distribución vigente de Pedidos360.
+Ejecutar cada Compose desde la raíz del repositorio en la EC2 indicada.
+Los ejemplos de esta sección usan Bash.
+
+| EC2 | Compose | Proyecto | Servicios y puertos del host |
+|---|---|---|---|
+| Backend | [compose.distributed.yaml](compose.distributed.yaml) | `pedidos360-aws` | PostgreSQL, Catalog, Orders, BFF, RabbitMQ Admin y Kafka Admin. Se publican solamente BFF en `127.0.0.1:8080` y Kafka Admin en `127.0.0.1:8084`. |
+| MQ1 | [rabbitmq-mq1.yml](rabbitmq-mq1.yml) | `pedidos360-aws` | `rabbit@rabbit1` en `172.31.4.38`. AMQP `5672`, Management `15672` y puertos de clúster `4369` y `25672`. |
+| MQ1 | [kafka-mq1.yml](../kafka/kafka-mq1.yml) | `pedidos360-kafka` | Tres ZooKeeper y tres brokers. Kafka anuncia `172.31.4.38:19092–19094`. Kafka UI escucha en `127.0.0.1:18080`. |
+| MQ2 | [rabbitmq-mq2.yml](rabbitmq-mq2.yml) | `pedidos360-aws` | `rabbit@rabbit2` en `172.31.85.115`, con `4369` y `25672` para el clúster. |
+
+Orders usa AMQP y Kafka en MQ1. RabbitMQ Admin usa Management en MQ1.
+El BFF usa DNS de Compose para Catalog, Orders y RabbitMQ Admin. Los
+consumidores AMQP, el consumidor de DLQ y los listeners Kafka están
+habilitados. Se conservan los grupos Kafka recuperados y los valores
+de retención, replicación y réplicas en sincronía del clúster.
+
+### Configuración privada de Backend
+
+Preparar un archivo de entorno privado en Backend, fuera del repositorio.
+Los valores deben corresponder a los roles, bases, vhost y registros Entra
+ya existentes.
+
+| Variables | Configuración esperada |
+|---|---|
+| `POSTGRES_USER`, `POSTGRES_PASSWORD` | Usuario y contraseña de PostgreSQL para el contenedor existente. |
+| `CATALOG_DB_USER`, `CATALOG_DB_PASSWORD` | Rol existente de Catalog en la base `pedidos360`. |
+| `ORDERS_DB_USER`, `ORDERS_DB_PASSWORD` | Rol existente de Orders en la base `pedidos360_orders`. |
+| `INTEGRATION_RABBITMQ_USER`, `INTEGRATION_RABBITMQ_PASSWORD`, `INTEGRATION_RABBITMQ_VHOST` | Usuario, contraseña y vhost vigentes para Orders y RabbitMQ Admin. |
+| `ENTRA_JWT_ISSUER_URI`, `ENTRA_JWT_AUDIENCE` | Emisor y audiencia de la API existente. Se aplican a los cinco microservicios. |
+| `KAFKA_BOOTSTRAP_SERVERS`, `KAFKA_ADMIN_TIMEOUT_MS` | Opcionales para Kafka Admin. Por defecto usa los tres endpoints privados de MQ1 y un timeout de 10 s. |
+| `KAFKA_SEGUIMIENTO_ENABLED`, `KAFKA_EVENTOS_GROUP`, `KAFKA_ANALITICA_GROUP`, `KAFKA_SEGUIMIENTO_GROUP` | Ajustes existentes de Orders. Si el despliegue usaba valores distintos de los defaults recuperados, conservarlos para mantener los offsets y el comportamiento de los grupos. |
+
+El paso de JWT a Catalog y Orders requiere desplegar las imágenes de BFF,
+Catalog y Orders del mismo corte. Catalog se conecta a `catalog_salida`
+para alcanzar OIDC y JWKS de Entra por HTTPS. Catalog y Orders conservan
+sus puertos sin publicación. RabbitMQ Admin y Kafka Admin requieren rol
+`Admin`. Usar un túnel SSH al puerto loopback de Kafka Admin para la demo.
+El acceso del Gateway al BFF sigue el recorrido existente del host Backend.
+
+### Validar y arrancar en cada host
+
+Antes de iniciar servicios, comprobar que las IP privadas coincidan con las
+de ambos hosts MQ y que existan los volúmenes previstos. Los comandos
+`docker volume inspect` siguientes comprueban existencia sin crear volúmenes
+ni imprimir metadatos. Si falta uno, detener el arranque y revisar el
+inventario. Mantener los proyectos indicados en la tabla. Evitar operaciones
+de limpieza o recreación de volúmenes.
+
+**MQ1**
+
+```bash
+(
+set -e
+docker volume inspect pedidos360-aws_rabbitmq_integration_data >/dev/null
+docker volume inspect pedidos360-kafka_{zk1_data,zk1_log,zk2_data,zk2_log,zk3_data,zk3_log,kafka1_data,kafka2_data,kafka3_data} >/dev/null
+docker compose -p pedidos360-aws -f infra/aws/rabbitmq-mq1.yml config --quiet
+docker compose -p pedidos360-kafka -f infra/kafka/kafka-mq1.yml config --quiet
+docker compose -p pedidos360-aws -f infra/aws/rabbitmq-mq1.yml up -d
+docker compose -p pedidos360-kafka -f infra/kafka/kafka-mq1.yml up -d
+)
+```
+
+**MQ2**, después de que el nodo de MQ1 esté operativo
+
+```bash
+(
+set -e
+docker volume inspect pedidos360-aws_rabbit2_data >/dev/null
+docker compose -p pedidos360-aws -f infra/aws/rabbitmq-mq2.yml config --quiet
+docker compose -p pedidos360-aws -f infra/aws/rabbitmq-mq2.yml up -d
+docker compose -p pedidos360-aws -f infra/aws/rabbitmq-mq2.yml exec -T rabbit2 rabbitmq-diagnostics cluster_status
+)
+```
+
+RabbitMQ reutiliza ambas identidades y los datos de sus volúmenes externos.
+La cookie de clúster debe existir y coincidir en los volúmenes recuperados.
+Verificar la pertenencia de los dos nodos al mismo clúster. En MQ1 verificar
+los tres ZooKeeper y los tres brokers con `docker compose ps`, y confirmar
+existencia, particiones, réplicas e ISR de `pedidos.eventos` y
+`pedidos.analitica` con `kafka-topics --describe`. El script de creación
+de tópicos se conserva montado. La verificación de tópicos existentes solo
+requiere describirlos, porque el script puede reaplicar configuraciones.
+
+**Backend**, una vez verificada la mensajería
+
+Confirmar que el esquema PostgreSQL existente es compatible con
+`ddl-auto=validate` y que el SQL de proyecciones ya fue aplicado.
+Usar las cinco imágenes locales del mismo commit.
+
+```bash
+(
+set -e
+docker volume inspect pedidos360-aws_postgres_data >/dev/null
+export PEDIDOS360_EFT_ENV=/ruta/privada/pedidos360.env
+docker compose --env-file "$PEDIDOS360_EFT_ENV" -p pedidos360-aws \
+  -f infra/aws/compose.distributed.yaml config --quiet
+
+# Construir estas imágenes en Backend o transferir las del mismo commit.
+for servicio in bff catalog orders rabbitmq-admin kafka-admin; do
+  docker build -t "pedidos360-$servicio:local" "ms-pedidos360-$servicio"
+done
+docker compose --env-file "$PEDIDOS360_EFT_ENV" -p pedidos360-aws \
+  -f infra/aws/compose.distributed.yaml up -d \
+  postgres catalog orders bff rabbitmq-admin kafka-admin
+)
+```
+
+Después del arranque, verificar el estado de los contenedores,
+la salida HTTPS hacia Entra y el flujo con roles reales.
+Comprobar una aceptación de pedido con descuento de stock, eventos RabbitMQ
+y proyecciones Kafka. Demostrar las APIs de administración con recursos
+temporales siguiendo los README de cada microservicio.
+
+Restringir AMQP, Management y Kafka a los orígenes privados que los usan.
+Permitir los puertos de clúster RabbitMQ solo entre MQ1 y MQ2. Las
+configuraciones recuperadas usan HTTP para Management y `PLAINTEXT` para
+Kafka. Los tres brokers y ZooKeeper dependen del mismo host MQ1.
+
+## Referencias de integración local y EP3
+
 Para el despliegue EP3 en Ubuntu t3.large, consultar [EP3-EC2](EP3-EC2.md).
 
 El Compose local integra PostgreSQL, Catalog, Orders, RabbitMQ, RabbitMQ Admin y el BFF. Kafka se incorpora con [compose.kafka.yaml](compose.kafka.yaml) y [compose.ec2.yaml](compose.ec2.yaml) configura los dos nodos RabbitMQ en una EC2 nueva.
