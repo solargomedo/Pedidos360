@@ -12,8 +12,7 @@ public class OrdersClient {
     private final RestClient restClient;
 
     public OrdersClient(@Value("${orders.service.url}") String baseUrl) {
-        this.restClient = RestClient.builder()
-                .baseUrl(baseUrl)
+        this.restClient = UserBearerClient.builder(baseUrl)
                 // Devolver los errores HTTP del microservicio al consumidor del BFF.
                 .defaultStatusHandler(status -> status.isError(), (request, response) -> {})
                 .build();

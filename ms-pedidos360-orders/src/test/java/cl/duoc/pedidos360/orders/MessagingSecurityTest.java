@@ -4,6 +4,7 @@ import cl.duoc.pedidos360.orders.controller.*;
 import cl.duoc.pedidos360.orders.config.MessagingSecurityConfig;
 import cl.duoc.pedidos360.orders.messaging.*;
 import cl.duoc.pedidos360.orders.service.PedidoService;
+import cl.duoc.pedidos360.orders.repository.PedidoProyeccionRepository;
 import cl.duoc.pedidos360.orders.entity.*;
 import java.time.Instant;
 import java.util.List;
@@ -19,7 +20,7 @@ import static org.junit.jupiter.api.Assertions.*;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.*;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
 
-@WebMvcTest(controllers={MessagingEventsController.class,PedidoController.class})
+@WebMvcTest(controllers={MessagingEventsController.class,PedidoController.class,PedidoProyeccionController.class})
 @Import({MessagingSecurityConfig.class,MessagingEventHistory.class})
 class MessagingSecurityTest {
     static final String PATH="/api/orders/messaging/events";
@@ -27,6 +28,7 @@ class MessagingSecurityTest {
     @Autowired MessagingEventHistory history;
     @MockitoBean JwtDecoder decoder;
     @MockitoBean PedidoService pedidos;
+    @MockitoBean PedidoProyeccionRepository proyecciones;
     void token(String role) {
         when(decoder.decode("marker")).thenReturn(Jwt.withTokenValue("marker").header("alg","RS256")
             .subject("test").issuedAt(Instant.now().minusSeconds(60)).expiresAt(Instant.now().plusSeconds(300))
@@ -74,20 +76,55 @@ class MessagingSecurityTest {
             mvc.perform(get(path)).andExpect(status().isUnauthorized());
         }
     }
-    @Test void existingOrderOperationsStillReachControllerWithoutJwtOrCsrf() throws Exception {
+    @Test void orderOperationsRequireJwt() throws Exception {
+        when(decoder.decode("bad")).thenThrow(new BadJwtException("invalid"));
+        mvc.perform(get("/api/orders")).andExpect(status().isUnauthorized());
+        mvc.perform(patch("/api/orders/1/estado").param("estado","ACEPTADO")).andExpect(status().isUnauthorized());
+        mvc.perform(get("/api/orders/analitica").header("Authorization","Bearer bad"))
+            .andExpect(status().isUnauthorized());
+        verifyNoInteractions(pedidos, proyecciones);
+    }
+
+    @Test void clienteCannotReadUpdateOrDeleteOrders() throws Exception {
+        token("Cliente");
+        for (String path : List.of("/api/orders", "/api/orders/1", "/api/orders/analitica",
+                "/api/orders/seguimiento/1")) {
+            mvc.perform(get(path).header("Authorization","Bearer marker")).andExpect(status().isForbidden());
+        }
+        mvc.perform(head("/api/orders/1").header("Authorization","Bearer marker"))
+            .andExpect(status().isForbidden());
+        mvc.perform(put("/api/orders/1").header("Authorization","Bearer marker"))
+            .andExpect(status().isForbidden());
+        mvc.perform(patch("/api/orders/1/estado").header("Authorization","Bearer marker"))
+            .andExpect(status().isForbidden());
+        mvc.perform(delete("/api/orders/1").header("Authorization","Bearer marker"))
+            .andExpect(status().isForbidden());
+        verifyNoInteractions(pedidos, proyecciones);
+    }
+
+    @Test void clienteCanCreateAnOrder() throws Exception {
+        token("Cliente");
+        when(pedidos.crearPedido(any())).thenAnswer(invocation -> invocation.getArgument(0));
+        mvc.perform(post("/api/orders").header("Authorization","Bearer marker")
+                .contentType("application/json").content("{\"productoId\":2,\"cantidad\":1}"))
+            .andExpect(status().isCreated());
+        verify(pedidos).crearPedido(any());
+    }
+
+    @Test void operadorCanUseOrderOperationsWithJwtAndWithoutCsrf() throws Exception {
+        token("Operador");
         var p=new Pedido();p.setId(1L);p.setProductoId(2L);p.setCantidad(1);
         when(pedidos.listarPedidos()).thenReturn(List.of(p));when(pedidos.buscarPedidoPorId(1L)).thenReturn(p);
         when(pedidos.crearPedido(any())).thenReturn(p);when(pedidos.actualizarPedido(eq(1L),any())).thenReturn(p);
         when(pedidos.cambiarEstado(1L,EstadoPedido.ACEPTADO)).thenReturn(p);
-        mvc.perform(get("/api/orders")).andExpect(status().isOk());
-        mvc.perform(get("/api/orders/1")).andExpect(status().isOk());
-        mvc.perform(post("/api/orders").contentType("application/json").content("{\"productoId\":2,\"cantidad\":1}"))
+        mvc.perform(get("/api/orders").header("Authorization","Bearer marker")).andExpect(status().isOk());
+        mvc.perform(get("/api/orders/1").header("Authorization","Bearer marker")).andExpect(status().isOk());
+        mvc.perform(post("/api/orders").header("Authorization","Bearer marker").contentType("application/json").content("{\"productoId\":2,\"cantidad\":1}"))
             .andExpect(status().isCreated());
-        mvc.perform(put("/api/orders/1").contentType("application/json").content("{\"productoId\":2,\"cantidad\":1}"))
+        mvc.perform(put("/api/orders/1").header("Authorization","Bearer marker").contentType("application/json").content("{\"productoId\":2,\"cantidad\":1}"))
             .andExpect(status().isOk());
-        mvc.perform(patch("/api/orders/1/estado").param("estado","ACEPTADO")).andExpect(status().isOk());
-        mvc.perform(delete("/api/orders/1")).andExpect(status().isNoContent());
+        mvc.perform(patch("/api/orders/1/estado").header("Authorization","Bearer marker").param("estado","ACEPTADO")).andExpect(status().isOk());
+        mvc.perform(delete("/api/orders/1").header("Authorization","Bearer marker")).andExpect(status().isNoContent());
         verify(pedidos).crearPedido(any());verify(pedidos).actualizarPedido(eq(1L),any());verify(pedidos).eliminarPedido(1L);
-        verifyNoInteractions(decoder);
     }
 }

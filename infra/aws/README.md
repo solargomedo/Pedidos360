@@ -65,6 +65,27 @@ Cambiar las variables no restablece contrasenas dentro de volumenes ya inicializ
 
 ## Configuracion de las aplicaciones
 
+### JWT entre BFF, Orders y Catalog
+
+En el host Backend, definir `ENTRA_JWT_ISSUER_URI` con el emisor de los
+tokens de la API existente y `ENTRA_JWT_AUDIENCE` con el valor de su claim
+`aud`. Pasar los mismos valores a BFF, Orders y Catalog. El BFF reenvía el
+access token del usuario y Orders lo reenvía a Catalog cuando descuenta
+stock durante la aceptación de un pedido. No se requiere otra aplicación
+en Entra. Los consumidores RabbitMQ y Kafka conservan sus conexiones y no
+reciben el JWT del usuario.
+
+Catalog y Orders deben conservar sus puertos HTTP sin publicación externa.
+El descuento de stock se invoca desde Orders por la red privada de Backend.
+No se publica esa ruta en BFF ni en el Gateway. Mantener `ORDERS_SERVICE_URL`
+y `CATALOG_SERVICE_URL` apuntando a servicios internos. Los tres servicios
+necesitan alcanzar por HTTPS los metadatos OIDC y las claves públicas
+del emisor. Verificar esa salida desde cada contenedor. En el Compose
+base Catalog pertenece solamente a redes marcadas como internas, por lo
+que su acceso HTTPS al emisor debe resolverse en la configuración efectiva
+de Backend antes de habilitar el flujo. El complemento de Kafka no interviene
+en este intercambio HTTP.
+
 Las imagenes locales deben existir; `pull_policy: never` impide descargarlas por
 accidente desde un registro. No se compila codigo durante el inicio de Compose.
 Ambas cargan solo `classpath:/application.properties`, perfil `integracion-test`,
