@@ -64,6 +64,22 @@ class KafkaAdminControllerTest {
     }
 
     @Test
+    void restableceUnaConfiguracionCon204() throws Exception {
+        mvc.perform(delete(BASE + "/" + TOPIC + "/configs/retention.ms"))
+                .andExpect(status().isNoContent());
+        verify(service).restablecerConfiguracion(TOPIC, "retention.ms");
+    }
+
+    @Test
+    void restablecimientoDeUnTopicoInexistenteDevuelve404() throws Exception {
+        doThrow(new UnknownTopicOrPartitionException("interno"))
+                .when(service).restablecerConfiguracion(TOPIC, "retention.ms");
+        mvc.perform(delete(BASE + "/" + TOPIC + "/configs/retention.ms"))
+                .andExpect(status().isNotFound())
+                .andExpect(jsonPath("$.status").value(404));
+    }
+
+    @Test
     void rechazaSolicitudesInvalidasSinInvocarServicio() throws Exception {
         for (String json : List.of("{}",
                 "{\"nombre\":\"prueba.ep5\",\"particiones\":0,\"factorReplicacion\":3}",

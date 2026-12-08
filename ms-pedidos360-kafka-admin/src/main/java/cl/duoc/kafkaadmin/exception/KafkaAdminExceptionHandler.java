@@ -8,10 +8,16 @@ import org.springframework.http.converter.HttpMessageNotReadableException;
 import org.springframework.web.bind.MethodArgumentNotValidException;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.servlet.resource.NoResourceFoundException;
+import org.springframework.web.server.ResponseStatusException;
 
 @RestControllerAdvice
 public class KafkaAdminExceptionHandler {
     private static final Logger log = LoggerFactory.getLogger(KafkaAdminExceptionHandler.class);
+
+    @ExceptionHandler(ResponseStatusException.class)
+    public ProblemDetail manejarEstado(ResponseStatusException error) {
+        return error.getBody();
+    }
 
     @ExceptionHandler(Exception.class)
     public ResponseEntity<ProblemDetail> manejar(Exception error) {

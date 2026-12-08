@@ -14,6 +14,8 @@ import org.apache.kafka.common.errors.*;
 import org.apache.kafka.common.internals.KafkaFutureImpl;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
+import org.springframework.http.HttpStatus;
+import org.springframework.web.server.ResponseStatusException;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.*;
@@ -125,6 +127,39 @@ class KafkaAdminServiceTest {
         service.eliminar(TOPIC);
         verify(client).deleteTopics(List.of(TOPIC));
         verifyNoMoreInteractions(client);
+    }
+
+    @Test
+    void restableceSoloLaClaveSolicitadaConDeleteYValorNulo() {
+        var result = mock(AlterConfigsResult.class);
+        when(client.incrementalAlterConfigs(anyMap())).thenReturn(result);
+        when(result.all()).thenReturn(KafkaFuture.completedFuture(null));
+
+        service.restablecerConfiguracion(TOPIC, "retention.ms");
+
+        verify(client).incrementalAlterConfigs(Map.of(resource, List.of(
+                new AlterConfigOp(new ConfigEntry("retention.ms", null), AlterConfigOp.OpType.DELETE))));
+    }
+
+    @Test
+    void rechazaClaveInvalidaAntesDeLlamarAKafka() {
+        assertThrows(IllegalArgumentException.class, () -> service.restablecerConfiguracion(TOPIC, "retention/ms"));
+        verifyNoInteractions(client);
+    }
+
+    @Test
+    void protegeAmbosTopicosProductivosDeTodaEscritura() {
+        for (String nombre : List.of("pedidos.eventos", "pedidos.analitica")) {
+            assertEquals(HttpStatus.FORBIDDEN, assertThrows(ResponseStatusException.class,
+                    () -> service.crear(new CrearTopicoRequest(nombre, 3, 3, null))).getStatusCode());
+            assertEquals(HttpStatus.FORBIDDEN, assertThrows(ResponseStatusException.class,
+                    () -> service.modificar(nombre, Map.of("retention.ms", "3600000"))).getStatusCode());
+            assertEquals(HttpStatus.FORBIDDEN, assertThrows(ResponseStatusException.class,
+                    () -> service.restablecerConfiguracion(nombre, "retention.ms")).getStatusCode());
+            assertEquals(HttpStatus.FORBIDDEN, assertThrows(ResponseStatusException.class,
+                    () -> service.eliminar(nombre)).getStatusCode());
+        }
+        verifyNoInteractions(client);
     }
 
     @Test

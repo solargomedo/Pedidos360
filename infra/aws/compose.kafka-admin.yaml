@@ -1,0 +1,20 @@
+services:
+  kafka-admin:
+    image: pedidos360-kafka-admin:local
+    build:
+      context: ../../ms-pedidos360-kafka-admin
+    environment:
+      SERVER_ADDRESS: "0.0.0.0"
+      PORT: "8084"
+      KAFKA_BOOTSTRAP_SERVERS: "${KAFKA_BOOTSTRAP_SERVERS:-172.31.4.38:19092,172.31.4.38:19093,172.31.4.38:19094}"
+      KAFKA_ADMIN_TIMEOUT_MS: "${KAFKA_ADMIN_TIMEOUT_MS:-10000}"
+      ENTRA_JWT_ISSUER_URI: "${ENTRA_JWT_ISSUER_URI:?Definir el emisor de Entra ID}"
+      ENTRA_JWT_AUDIENCE: "${ENTRA_JWT_AUDIENCE:?Definir la audiencia de la API}"
+    ports:
+      - "127.0.0.1:8084:8084"
+    networks:
+      - kafka_admin_salida
+
+networks:
+  kafka_admin_salida:
+    driver: bridge

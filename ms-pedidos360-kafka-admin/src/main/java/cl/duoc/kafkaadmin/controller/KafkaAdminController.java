@@ -50,4 +50,10 @@ public class KafkaAdminController {
         service.eliminar(nombre);
         return ResponseEntity.noContent().build();
     }
+
+    @DeleteMapping("/{nombre}/configs/{clave}")
+    public ResponseEntity<Void> restablecerConfiguracion(@PathVariable String nombre, @PathVariable String clave) {
+        service.restablecerConfiguracion(nombre, clave);
+        return ResponseEntity.noContent().build();
+    }
 }

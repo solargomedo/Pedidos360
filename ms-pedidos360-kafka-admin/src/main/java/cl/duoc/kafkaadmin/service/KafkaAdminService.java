@@ -5,6 +5,7 @@ import cl.duoc.kafkaadmin.dto.TopicoResponse;
 import java.util.Collection;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
@@ -16,11 +17,15 @@ import org.apache.kafka.common.errors.InvalidReplicationFactorException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
+import org.springframework.web.server.ResponseStatusException;
 
 @Service
 public class KafkaAdminService {
     private static final Logger log = LoggerFactory.getLogger(KafkaAdminService.class);
+    private static final Set<String> TOPICOS_PROTEGIDOS = Set.of(
+            "pedidos.eventos", "pedidos.analitica");
     private final AdminClient client;
     private final int timeout;
 
@@ -56,7 +61,7 @@ public class KafkaAdminService {
     }
 
     public void crear(CrearTopicoRequest request) {
-        validarNombre(request.nombre());
+        validarEscritura(request.nombre());
         int brokers = esperar(client.describeCluster().nodes()).size();
         if (request.factorReplicacion() > brokers) {
             throw new InvalidReplicationFactorException("El factor de replicacion supera los brokers disponibles");
@@ -69,7 +74,7 @@ public class KafkaAdminService {
     }
 
     public void modificar(String nombre, Map<String, String> configuraciones) {
-        validarNombre(nombre);
+        validarEscritura(nombre);
         Collection<AlterConfigOp> cambios = configuraciones.entrySet().stream()
                 .map(entry -> new AlterConfigOp(new ConfigEntry(entry.getKey(), entry.getValue()),
                         AlterConfigOp.OpType.SET)).toList();
@@ -77,8 +82,18 @@ public class KafkaAdminService {
         log.info("Configuraciones modificadas topico={} claves={}", nombre, configuraciones.keySet());
     }
 
+    public void restablecerConfiguracion(String nombre, String clave) {
+        validarEscritura(nombre);
+        if (clave == null || !clave.matches("[a-zA-Z0-9._-]+")) {
+            throw new IllegalArgumentException("Clave de configuracion invalida");
+        }
+        var operacion = new AlterConfigOp(new ConfigEntry(clave, null), AlterConfigOp.OpType.DELETE);
+        esperar(client.incrementalAlterConfigs(Map.of(recurso(nombre), List.of(operacion))).all());
+        log.info("Configuracion restablecida topico={} clave={}", nombre, clave);
+    }
+
     public void eliminar(String nombre) {
-        validarNombre(nombre);
+        validarEscritura(nombre);
         esperar(client.deleteTopics(List.of(nombre)).all());
         log.info("Eliminacion de topico aceptada nombre={}", nombre);
     }
@@ -91,6 +106,13 @@ public class KafkaAdminService {
         if (nombre == null || nombre.isBlank() || nombre.length() > 249
                 || !nombre.matches("[a-zA-Z0-9._-]+") || nombre.equals(".") || nombre.equals("..")) {
             throw new IllegalArgumentException("Nombre de topico invalido");
+        }
+    }
+
+    private void validarEscritura(String nombre) {
+        validarNombre(nombre);
+        if (TOPICOS_PROTEGIDOS.contains(nombre)) {
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN, "El topico productivo es de solo lectura");
         }
     }
 
